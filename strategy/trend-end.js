@@ -8,18 +8,14 @@ const DAY = 24;
 const LIMIT = 5;
 const HOUR_MS = 3600000;
 
-// Combine two views for the continuation probability. For the trading
-// estimate, give the slow view extra weight only when the direction persists.
+// Combine two views only for the continuation probability.
 export function estimateEnd(vol, view, adjusted, slow) {
   const recent = trailingMove(vol);
   return SYMBOLS.map((symbol, i) => {
     const direction = sign(recent[i]);
     const sigma = sqrt(max(1e-16, view.idio[i] + view.market * view.beta[i] ** 2));
     const drift = (adjusted[i] + slow[i]) / 2;
-    const persistence = positive(direction * drift * sqrt(DAY) / sigma);
-    const weight = 1.5 * max(0, persistence - 0.5);
-    const trade = adjusted[i] + weight * (slow[i] - adjusted[i]);
-    return { symbol, direction, sigma, drift, trade, previousDrift: adjusted[i] };
+    return { symbol, direction, sigma, drift, previousDrift: adjusted[i] };
   });
 }
 
@@ -98,7 +94,7 @@ function update(run, bar) {
   }
   const endRisk = positive(-(distance + signedDrift * left) / sqrt(left));
   const halfway = left === DAY / 2 ? midpointForecast(completed, distance, signedDrift) : null;
-  return { ...common, state: 'watch', endRisk, halfway, alert: !bar.filled && endRisk >= 0.7,
+  return { ...common, state: 'watch', endRisk, halfway, distance, alert: !bar.filled && endRisk >= 0.7,
     noDriftRisk: positive(-distance / sqrt(left)),
     priorRisk: hazard(q, completed),
     v3Risk: hazard(previous, completed) };

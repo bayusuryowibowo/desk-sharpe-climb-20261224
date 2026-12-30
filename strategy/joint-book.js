@@ -147,10 +147,8 @@ export function createJointBook(report) {
     const { drift, link } = forecast(vol);
     const view = outlook(vol, link, stressed), implied = impliedReturns(reference, view);
     const slow = implied.map((x) => AVERSION * x);
-    const prior = continuedDrift(vol, view, drift, slow);
-    const models = estimateEnd(vol, view, prior, slow);
-    if (report) report(models);
-    const adjusted = prior.map((_, i) => models[i].trade);
+    const adjusted = continuedDrift(vol, view, drift, slow);
+    if (report) report(estimateEnd(vol, view, adjusted, slow));
     view.mu = adjusted.map((x, i) => x + 0.5 * (view.idio[i] + view.beta[i] ** 2 * view.market));
     const weakness = signalWeakness(view);
     const weight = 1 - MAX_DISCOUNT * weakness;

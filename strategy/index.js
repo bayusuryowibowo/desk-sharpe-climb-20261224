@@ -1,3 +1,4 @@
+import { createMonitor } from './trend-end.js';
 import { createEstimator } from './posterior.js';
 import { createExecution } from './execution.js';
 // Daily reference portfolio plus event-driven repricing from closed bars.
@@ -228,7 +229,26 @@ function blendReference(holder, drift, headVec, chalVec, weight, costs, tUse, la
 }
 
 export function createStrategy() {
-  const joint = createJointBook();
+  return buildStrategy();
+}
+
+// Optional diagnostics for local use. The normal entry point returns
+// only portfolio weights and never runs the checkpoint monitor.
+export function createMonitoredStrategy() {
+  let models = [];
+  const strategy = buildStrategy((m) => { models = m; });
+  const monitor = createMonitor();
+  return {
+    onBar(hour) {
+      models = [];
+      const targets = strategy.onBar(hour);
+      return { targets, ...monitor(hour, models) };
+    },
+  };
+}
+
+function buildStrategy(report) {
+  const joint = createJointBook(report);
   const estimate = createForecast(joint);
   const execute = createExecution();
   const baseline = createBaselineSleeve();

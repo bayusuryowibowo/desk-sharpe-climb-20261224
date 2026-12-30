@@ -7,7 +7,7 @@ const HISTORY = 3 * DAY;
 const MAX_REFERENCE_SHARE = 0.5;
 
 // Normal CDF approximation for the sign of the cumulative log return.
-function positive(z) {
+export function positive(z) {
   return 0.5 * (1 + tanh(0.79788456 * (z + 0.044715 * z ** 3)));
 }
 
@@ -15,22 +15,24 @@ function positive(z) {
 // For independent Gaussian increments with constant drift, the probability
 // q[d] of staying ahead at all d daily checks follows the Sparre Andersen
 // recurrence. Summing these probabilities gives the truncated mean duration.
-export function confirmedHours(signalToNoise) {
+export function survival(signalToNoise) {
   const q = new Float64Array(DAYS + 1);
   q[0] = 1;
-  let total = 0;
   for (let d = 1; d <= DAYS; d++) {
     let sum = 0;
     for (let k = 1; k <= d; k++) {
       sum += q[d - k] * positive(signalToNoise * sqrt(k * DAY));
     }
     q[d] = sum / d;
-    total += q[d];
   }
-  return DAY * total;
+  return q;
 }
 
-function trailingMove({ n, r, beta }) {
+export function confirmedHours(signalToNoise) {
+  return DAY * survival(signalToNoise).subarray(1).reduce((sum, p) => sum + p, 0);
+}
+
+export function trailingMove({ n, r, beta }) {
   const move = new Float64Array(beta.length);
   for (let t = max(0, n - HISTORY); t < n; t++) {
     for (let i = 0; i < move.length; i++) move[i] += r[t * move.length + i];

@@ -2,6 +2,7 @@
 // returns for which it would be the right book under this risk model, and the forecast read off the whole prefix (drifts
 // with their phases, JITOSOL's way back to SOL). Both go into one mean-variance problem, so costs, the gross limit and the
 // hedge are settled once, on the result.
+import { estimateEnd } from './trend-end.js';
 import { continuedDrift } from './continuation.js';
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
@@ -137,7 +138,7 @@ function riskPenalty(gross, lift, stressed, weight, weakness) {
 }
 
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
-export function createJointBook() {
+export function createJointBook(report) {
   const vol = createVolatility(), variance = new Float64Array(M);
   let held = new Float64Array(M), elapsed = -1, stressed = 0;
 
@@ -145,7 +146,11 @@ export function createJointBook() {
     vol.fit();
     const { drift, link } = forecast(vol);
     const view = outlook(vol, link, stressed), implied = impliedReturns(reference, view);
-    const adjusted = continuedDrift(vol, view, drift, implied.map((x) => AVERSION * x));
+    const slow = implied.map((x) => AVERSION * x);
+    const prior = continuedDrift(vol, view, drift, slow);
+    const models = estimateEnd(vol, view, prior, slow);
+    if (report) report(models);
+    const adjusted = prior.map((_, i) => models[i].trade);
     view.mu = adjusted.map((x, i) => x + 0.5 * (view.idio[i] + view.beta[i] ** 2 * view.market));
     const weakness = signalWeakness(view);
     const weight = 1 - MAX_DISCOUNT * weakness;

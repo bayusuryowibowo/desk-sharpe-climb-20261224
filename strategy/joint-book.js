@@ -2,6 +2,7 @@
 // returns for which it would be the right book under this risk model, and the forecast read off the whole prefix (drifts
 // with their phases, JITOSOL's way back to SOL). Both go into one mean-variance problem, so costs, the gross limit and the
 // hedge are settled once, on the result.
+import { continuedDrift } from './continuation.js';
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
 import { SYMBOLS } from './universe.js';
@@ -86,14 +87,14 @@ function forecast(vol) {
   return { drift, link: pair.link };
 }
 
-// Variances of the next scored hours and the expected simple returns, half the variance above the log drift.
-function outlook(vol, { drift, link }, stressed) {
+// Variances and shared shocks over the next scored hours.
+function outlook(vol, link, stressed) {
   const { beta, own, hi, hm } = vol, scale = stressed ? vol.stressed ** 2 : 1 + LASTING_LIFT * (vol.liftNow - 1);
   const ahead = (now) => scale * (LONG_RUN + (1 - LONG_RUN) * now);
   const level = vol.market * ahead(hm), market = MARKET_VARIANCE * level;
   const idio = own.map((x, i) => OWN_VARIANCE * x * ahead(hi[i]) + FILL_NOISE * beta[i] ** 2 * level);
   const shared = LINKED_VARIANCE * link * sqrt(idio[JITOSOL] * idio[SOL]);
-  return { beta, market, idio, shared, mu: drift.map((x, i) => x + 0.5 * (idio[i] + beta[i] ** 2 * market)) };
+  return { beta, market, idio, shared };
 }
 
 // The returns for which `book` would be the best one at no cost, for one unit of risk aversion.
@@ -142,7 +143,10 @@ export function createJointBook() {
 
   function target(costs, reference) {
     vol.fit();
-    const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
+    const { drift, link } = forecast(vol);
+    const view = outlook(vol, link, stressed), implied = impliedReturns(reference, view);
+    const adjusted = continuedDrift(vol, view, drift, implied.map((x) => AVERSION * x));
+    view.mu = adjusted.map((x, i) => x + 0.5 * (view.idio[i] + view.beta[i] ** 2 * view.market));
     const weakness = signalWeakness(view);
     const weight = 1 - MAX_DISCOUNT * weakness;
     const aversion = riskPenalty(grossOf(reference), vol.liftNow, stressed, weight, weakness);

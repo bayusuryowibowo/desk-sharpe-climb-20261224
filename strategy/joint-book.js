@@ -20,6 +20,10 @@ const STRESS_HOLD = 0.28;
 const STRESS_AVERSION = 1.3;
 const NEUTRAL_GROSS = 0.85; // leave room for the second forecast before the gross limit binds
 const COST_BUFFER = 1.25; // require an extra quarter of modeled cost before trading
+const HOURS_PER_YEAR = 8760;
+const FULL_STRENGTH = 5; // annualized forecast return per unit of risk
+const MAX_DISCOUNT = 0.7;
+const RISK_RESERVE = 0.25;
 const GROSS_BONUS = 4.1e-5; // per hour and unit of gross: fills the book where it adds least risk
 const LONG_RUN = 0.75; // weight of the long-run variance against the current one in the variance ahead
 const LASTING_LIFT = 0.75; // share of the present trend level's excess variance that the coming hours keep on average
@@ -100,13 +104,33 @@ function impliedReturns(book, { beta, market, idio, shared }) {
   return mu;
 }
 
+// Measure the fresh forecast against a diagonal plus market covariance model.
+// Subtract the common component so a market-wide move is counted only once.
+// The optimizer still prices the separate SOL/JITOSOL covariance.
+function signalWeakness({ mu, idio, beta, market }) {
+  let energy = 0;
+  let overlap = 0;
+  let precision = 1 / market;
+  for (let i = 0; i < M; i++) {
+    const inverseVariance = 1 / idio[i];
+    energy += mu[i] ** 2 * inverseVariance;
+    overlap += mu[i] * beta[i] * inverseVariance;
+    precision += beta[i] ** 2 * inverseVariance;
+  }
+  const strength = sqrt(HOURS_PER_YEAR * max(0, energy - overlap ** 2 / precision));
+  return max(0, 1 - strength / FULL_STRENGTH);
+}
+
 // The reference has already been sized for risk. Temper the second risk penalty
 // for small books and raise it near the gross limit. For a fixed mix, variance
 // scales as gross squared. The trend lift also raises the variance in outlook,
 // so let only part of that rise damp the position when drifts are stronger.
-function riskPenalty(reference, lift, stressed) {
-  const base = AVERSION * (stressed ? STRESS_AVERSION : 1) + REFERENCE;
-  const load = grossOf(reference) ** 2 - NEUTRAL_GROSS ** 2;
+function riskPenalty(gross, lift, stressed, weight, weakness) {
+  // Discount the forecast's risk term with its return, retaining some of the
+  // penalty to limit amplification when the reference is also small.
+  const reserve = RISK_RESERVE * weakness * (1 - gross);
+  const base = AVERSION * (stressed ? STRESS_AVERSION : 1) * (weight + reserve) + REFERENCE;
+  const load = gross ** 2 - NEUTRAL_GROSS ** 2;
   const adjustment = 0.6 * load - 0.5 * (lift - 1);
   return base * max(0.5, min(1.4, 1 + adjustment));
 }
@@ -119,11 +143,13 @@ export function createJointBook() {
   function target(costs, reference) {
     vol.fit();
     const view = outlook(vol, forecast(vol), stressed), implied = impliedReturns(reference, view);
-    const aversion = riskPenalty(reference, vol.liftNow, stressed);
+    const weakness = signalWeakness(view);
+    const weight = 1 - MAX_DISCOUNT * weakness;
+    const aversion = riskPenalty(grossOf(reference), vol.liftNow, stressed, weight, weakness);
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
     return bestBook({
-      mu: view.mu.map((x, i) => x + REFERENCE * implied[i]),
+      mu: view.mu.map((x, i) => weight * x + REFERENCE * implied[i]),
       v: view.idio.map((x) => aversion * x),
       k: costs.map((c) => COST_BUFFER * c / hold),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,

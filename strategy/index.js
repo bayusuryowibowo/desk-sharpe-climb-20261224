@@ -233,7 +233,7 @@ export function createStrategy() {
 }
 
 // Optional diagnostics for local use. The normal entry point returns
-// only portfolio weights and never runs the checkpoint monitor.
+// only portfolio weights and skips the detailed midpoint forecasts.
 export function createMonitoredStrategy() {
   let models = [];
   const strategy = buildStrategy((m) => { models = m; });

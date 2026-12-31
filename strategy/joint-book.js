@@ -2,7 +2,7 @@
 // returns for which it would be the right book under this risk model, and the forecast read off the whole prefix (drifts
 // with their phases, JITOSOL's way back to SOL). Both go into one mean-variance problem, so costs, the gross limit and the
 // hedge are settled once, on the result.
-import { estimateEnd } from './trend-end.js';
+import { createTracker, estimateEnd, priceExits } from './trend-end.js';
 import { continuedDrift } from './continuation.js';
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
@@ -140,6 +140,8 @@ function riskPenalty(gross, lift, stressed, weight, weakness) {
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook(report) {
   const vol = createVolatility(), variance = new Float64Array(M);
+  const tracker = createTracker();
+  let updates = [], closeTime = 0;
   let held = new Float64Array(M), elapsed = -1, stressed = 0;
 
   function target(costs, reference) {
@@ -148,19 +150,23 @@ export function createJointBook(report) {
     const view = outlook(vol, link, stressed), implied = impliedReturns(reference, view);
     const slow = implied.map((x) => AVERSION * x);
     const adjusted = continuedDrift(vol, view, drift, slow);
-    if (report) report(estimateEnd(vol, view, adjusted, slow));
+    const models = estimateEnd(vol, view, adjusted, slow);
+    tracker.begin(closeTime, models);
+    if (report) report(models);
     view.mu = adjusted.map((x, i) => x + 0.5 * (view.idio[i] + view.beta[i] ** 2 * view.market));
     const weakness = signalWeakness(view);
     const weight = 1 - MAX_DISCOUNT * weakness;
     const aversion = riskPenalty(grossOf(reference), vol.liftNow, stressed, weight, weakness);
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
-    return bestBook({
+    const problem = {
       mu: view.mu.map((x, i) => weight * x + REFERENCE * implied[i]),
       v: view.idio.map((x) => aversion * x),
       k: costs.map((c) => COST_BUFFER * c / hold),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
-    });
+    };
+    priceExits(problem, models, updates);
+    return bestBook(problem);
   }
 
   return {
@@ -170,6 +176,8 @@ export function createJointBook(report) {
         const { o, h, l } = hour.bars[SYMBOLS[i]];
         variance[i] = barVariance(Math.log(o), Math.log(h), Math.log(l), logClose[i], logClose[i] - r[i]);
       }
+      closeTime = hour.t;
+      updates = tracker.advance(hour);
       vol.push(hourOfDay, r, variance, ok, edge);
     },
     decide(hourOfDay, costs, book) {

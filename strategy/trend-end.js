@@ -8,7 +8,7 @@ const DAY = 24;
 const LIMIT = 5;
 const HOUR_MS = 3600000;
 
-// Combine two views only for the continuation probability.
+// Combine fast and slow estimates for the continuation probability.
 export function estimateEnd(vol, view, adjusted, slow) {
   const recent = trailingMove(vol);
   return SYMBOLS.map((symbol, i) => {
@@ -79,7 +79,7 @@ function hazard(q, day) {
   return q[day] > 0 ? max(0, 1 - q[day + 1] / q[day]) : 1;
 }
 
-function update(run, bar) {
+function update(run, bar, detailed) {
   if (run.anchor === null) run.anchor = bar.o;
   run.age++;
   const { age, anchor, direction, sigma, signedDrift, q, previous } = run;
@@ -93,6 +93,7 @@ function update(run, bar) {
     return { ...common, state };
   }
   const endRisk = positive(-(distance + signedDrift * left) / sqrt(left));
+  if (!detailed) return { ...common, state: 'watch', endRisk };
   const halfway = left === DAY / 2 ? midpointForecast(completed, distance, signedDrift) : null;
   return { ...common, state: 'watch', endRisk, halfway, distance, alert: !bar.filled && endRisk >= 0.7,
     noDriftRisk: positive(-distance / sqrt(left)),
@@ -100,17 +101,56 @@ function update(run, bar) {
     v3Risk: hazard(previous, completed) };
 }
 
-export function createMonitor() {
+// Process the current close before adding forecasts made at this close.
+// An anchor can therefore only use an open following its forecast.
+export function createTracker(detailed = false) {
   let active = [];
-  return (hour, models) => {
-    const updates = [];
-    active = active.filter((run) => {
-      const event = update(run, hour.bars[run.symbol]);
-      updates.push(event);
-      return event.state === 'watch' || event.state === 'confirmed';
-    });
-    const fresh = models.filter((m) => m.direction !== 0).map((m) => start(hour.t, m));
-    active.push(...fresh);
-    return { forecasts: fresh.map(opened), updates };
+  return {
+    advance(hour) {
+      const updates = [];
+      active = active.filter((run) => {
+        const event = update(run, hour.bars[run.symbol], detailed);
+        updates.push(event);
+        return event.state === 'watch' || event.state === 'confirmed';
+      });
+      return updates;
+    },
+    begin(t, models) {
+      const fresh = models.filter((m) => m.direction !== 0).map((m) => start(t, m));
+      active.push(...fresh);
+      return detailed ? fresh.map(opened) : [];
+    },
   };
+}
+
+export function createMonitor() {
+  const tracker = createTracker(true);
+  return (hour, models) => {
+    const updates = tracker.advance(hour);
+    return { forecasts: tracker.begin(hour.t, models), updates };
+  };
+}
+
+// An exit can be expensive to undo if the signal resumes. Reserve up to
+// one more buffered trade. A high risk of failing the old checkpoint
+// releases the reserve only if the next day's outlook is also unfavorable.
+export function priceExits({ held, k, mu }, models, updates) {
+  for (let i = 0; i < held.length; i++) {
+    const side = sign(held[i]);
+    if (!side) continue;
+    const { symbol, drift, sigma } = models[i];
+    const latest = updates.findLast((u) => u.symbol === symbol && u.direction === side && !u.filled);
+    const failure = latest ? checkpointRisk(latest) : 1;
+    const adverse = positive(-side * drift * sqrt(DAY) / sigma);
+    const half = k[i] * (1 - failure * adverse) / 2;
+    // The linear term cancels the added fee for an increase. For a
+    // reduction or reversal the two terms add, including through zero.
+    k[i] += half;
+    mu[i] += side * half;
+  }
+}
+
+function checkpointRisk(event) {
+  if (event.state === 'watch') return event.endRisk;
+  return event.state === 'ended' ? 1 : 0;
 }

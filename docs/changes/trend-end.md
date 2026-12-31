@@ -1,6 +1,7 @@
 # Hourly warnings before a daily trend check
 
-The trading entry point keeps V3's allocation. The diagnostic entry point
+V4 kept V3's allocation. V5 uses the risk estimate in the optimizer as
+described in [Probability-aware exits](probability-exit.md). The diagnostic entry point
 `createMonitoredStrategy()` also reports forecasts and hourly updates.
 Use it instead of `createStrategy()` for a local replay. Calls take one
 closed bar at a time, in chronological order. A new instance starts each

@@ -64,6 +64,9 @@ With k as above and e = k (2 − r a), use these marginal penalties.
 | Reduce the first 75% | e (1 − 0.15 p) |
 | Close the final 25% | e (1.20 − 0.20 p) |
 
+The inverse experiment on this branch uses 1 − p in all four formulas
+to reverse their response to volatility while preserving the ranges.
+
 The closing region begins at one quarter of the weight held immediately
 before each decision. The penalty is continuous in quantity and its
 slope changes at this boundary. This lets the optimizer stop partway

@@ -196,7 +196,8 @@ export function createJointBook(report) {
     const aversion = riskPenalty(grossOf(reference), vol.liftNow, stressed, weight, weakness);
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
-    const pressure = volatilityPressure(vol, stressed);
+    // Exploratory control: reverse the slope while keeping the same endpoints.
+    const pressure = 1 - volatilityPressure(vol, stressed);
     const bands = models.map((model, i) => {
       const reserve = reentryReserve(Math.sign(held[i]), model, updates);
       return tradeBands(COST_BUFFER * costs[i] / hold, reserve, pressure);

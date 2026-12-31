@@ -2,7 +2,7 @@
 // returns for which it would be the right book under this risk model, and the forecast read off the whole prefix (drifts
 // with their phases, JITOSOL's way back to SOL). Both go into one mean-variance problem, so costs, the gross limit and the
 // hedge are settled once, on the result.
-import { createTracker, estimateEnd, priceExits } from './trend-end.js';
+import { createTracker, estimateEnd, reentryReserve } from './trend-end.js';
 import { continuedDrift } from './continuation.js';
 import { driftAhead } from './drift-phases.js';
 import { JITOSOL, readPair, SOL } from './pair.js';
@@ -37,12 +37,49 @@ const OWN_VARIANCE = 1.38 - FILL_NOISE / 3; // the same for an own level, the sc
 const LINKED_VARIANCE = 0.7; // part of the pair's own variance that its shared shocks explain at a correlation of one
 const PAIR_SWEEPS = 5;
 
-// Best weight of one symbol for 0.5 v x^2 - g x + k |x - held| + price |x|: the better of a long and a short position.
-function leg(g, v, k, held, price) {
-  const side = (h) => held + (h > k ? h - k : h < -k ? h + k : 0) / v;
-  const loss = (x) => x * (0.5 * v * x - g) + k * abs(x - held) + price * abs(x);
-  const long = max(0, side(g - price - v * held)), short = min(0, side(g + price - v * held));
-  return loss(long) <= loss(short) ? long : short;
+// The fitted market factor has unit long-run shock variance. Compare the
+// next-hour volatility with that level, excluding time-of-day seasonality.
+export function volatilityPressure(vol, stressed) {
+  const scale = stressed ? vol.stressed ** 2 : vol.liftNow;
+  const ratio = sqrt(vol.hm * scale);
+  return min(1, max(0, (ratio - 0.8) / 0.8));
+}
+
+export function tradeBands(cost, reserve, pressure) {
+  const exit = cost * (1 + reserve);
+  return {
+    open: cost * (1 + 0.08 * pressure),
+    add: cost * (1.08 + 0.20 * pressure),
+    reduce: exit * (1 - 0.15 * pressure),
+    close: exit * (1.20 - 0.20 * pressure),
+  };
+}
+
+// On the held side, charge the close rate on the last quarter. Its
+// marginal penalty is at least the reduction rate, so each side is convex.
+function retainedSize(edge, variance, size, boundary, fees) {
+  if (edge > variance * size + fees.add) return (edge - fees.add) / variance;
+  if (edge >= variance * size - fees.reduce) return size;
+  if (edge > variance * boundary - fees.reduce) return (edge + fees.reduce) / variance;
+  return max(0, min(boundary, (edge + fees.close) / variance));
+}
+
+// Compare the two half-lines explicitly because the gross bonus can
+// make price negative. A reversal closes the old side and opens the new.
+export function leg(g, v, fees, held, price) {
+  if (!held) return Math.sign(g || 1) * max(0, (abs(g) - price - fees.open) / v);
+  const side = Math.sign(held), size = abs(held), boundary = size / 4;
+  const edge = side * g - price;
+  const same = retainedSize(edge, v, size, boundary, fees);
+  const opposite = max(0, (-side * g - price - fees.open) / v);
+  if (!opposite) return side * same;
+
+  // Compare gains relative to liquidating, including the costs saved
+  // by holding some or all of the previous position.
+  const saved = fees.close * min(same, boundary)
+    + fees.reduce * max(0, min(size, same) - boundary);
+  const gain = same * (edge - 0.5 * v * same) + saved - fees.add * max(0, same - size);
+  return gain >= 0.5 * v * opposite ** 2 ? side * same : -side * opposite;
 }
 
 const exposure = (w, beta) => w.reduce((sum, x, i) => sum + x * beta[i], 0);
@@ -50,12 +87,12 @@ const grossOf = (w) => w.reduce((sum, x) => sum + abs(x), 0);
 
 // All legs against one charge per unit of market exposure; the right charge is the exposure's own marginal variance.
 // JITOSOL and SOL also carry each other's shared shocks (cross) and are settled against each other.
-function bookAt(price, { mu, v, k, held, beta, factor, cross }) {
+function bookAt(price, { mu, v, bands, held, beta, factor, cross }) {
   const w = new Float64Array(M);
   let low = -2 * factor, high = 2 * factor;
   for (let round = 0; round < 24; round++) {
     const charge = 0.5 * (low + high);
-    const settle = (i, shared) => { w[i] = leg(mu[i] - charge * beta[i] - shared, v[i], k[i], held[i], price); };
+    const settle = (i, shared) => { w[i] = leg(mu[i] - charge * beta[i] - shared, v[i], bands[i], held[i], price); };
     for (let i = 0; i < M; i++) settle(i, 0);
     for (let sweep = 0; sweep < PAIR_SWEEPS; sweep++) {
       settle(JITOSOL, cross * w[SOL]);
@@ -159,13 +196,17 @@ export function createJointBook(report) {
     const aversion = riskPenalty(grossOf(reference), vol.liftNow, stressed, weight, weakness);
     const left = min(1, max(0.1, (WINDOW - elapsed) / WIND_DOWN));
     const hold = HOLD * cbrt((vol.n + 1) / WARMUP) * left * (stressed ? STRESS_HOLD : 1);
+    const pressure = volatilityPressure(vol, stressed);
+    const bands = models.map((model, i) => {
+      const reserve = reentryReserve(Math.sign(held[i]), model, updates);
+      return tradeBands(COST_BUFFER * costs[i] / hold, reserve, pressure);
+    });
     const problem = {
       mu: view.mu.map((x, i) => weight * x + REFERENCE * implied[i]),
       v: view.idio.map((x) => aversion * x),
-      k: costs.map((c) => COST_BUFFER * c / hold),
+      bands,
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     };
-    priceExits(problem, models, updates);
     return bestBook(problem);
   }
 
@@ -187,7 +228,8 @@ export function createJointBook(report) {
       if (elapsed === 0 || now !== stressed || hourOfDay % EVERY === 0) {
         stressed = now;
         const next = target(costs, SYMBOLS.map((s) => book[s] || 0));
-        if (next.every(Number.isFinite)) held = next;
+        // A sub-grid remainder is flat at execution. Its next trade is an opening.
+        if (next.every(Number.isFinite)) held = next.map((x) => abs(x) < 1e-6 ? 0 : x);
       }
       return held;
     },

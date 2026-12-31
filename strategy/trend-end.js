@@ -134,20 +134,13 @@ export function createMonitor() {
 // An exit can be expensive to undo if the signal resumes. Reserve up to
 // one more buffered trade. A high risk of failing the old checkpoint
 // releases the reserve only if the next day's outlook is also unfavorable.
-export function priceExits({ held, k, mu }, models, updates) {
-  for (let i = 0; i < held.length; i++) {
-    const side = sign(held[i]);
-    if (!side) continue;
-    const { symbol, drift, sigma } = models[i];
-    const latest = updates.findLast((u) => u.symbol === symbol && u.direction === side && !u.filled);
-    const failure = latest ? checkpointRisk(latest) : 1;
-    const adverse = positive(-side * drift * sqrt(DAY) / sigma);
-    const half = k[i] * (1 - failure * adverse) / 2;
-    // The linear term cancels the added fee for an increase. For a
-    // reduction or reversal the two terms add, including through zero.
-    k[i] += half;
-    mu[i] += side * half;
-  }
+export function reentryReserve(side, model, updates) {
+  if (!side) return 0;
+  const { symbol, drift, sigma } = model;
+  const latest = updates.findLast((u) => u.symbol === symbol && u.direction === side && !u.filled);
+  const failure = latest ? checkpointRisk(latest) : 1;
+  const adverse = positive(-side * drift * sqrt(DAY) / sigma);
+  return 1 - failure * adverse;
 }
 
 function checkpointRisk(event) {

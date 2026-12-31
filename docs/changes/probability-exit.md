@@ -20,7 +20,7 @@ current blended hourly drift m and volatility s. For held side d in
 combines two related signals. It is a heuristic and has no joint
 probability calibration.
 
-## Execution
+## V5 execution
 
 Let k be the existing per-hour trading penalty, based on fee, slippage
 and estimated impact with a 25% buffer. Add a reserve k (1 − r a)
@@ -35,7 +35,7 @@ is the reserve times max(0, −d u). An increase in the held direction or
 a new position from zero has no added charge. The backtester debits only
 the actual modeled costs at the next open.
 
-## Public replay
+## V5 public replay
 
 Across 32 paths the net Sharpe moved from 7.170 to 7.178 and from 6.297
 to 6.363 under doubled costs. Turnover fell 5.33%. Normal-cost Sharpe
@@ -44,3 +44,31 @@ paths the portions V5 kept after V4 reductions contributed an average
 of 0.54 basis points gross over up to 24 hours, positive on six paths.
 These paths have appeared in previous research. The paired statistic
 against the campaign base was 1.088, below 4.216. V5 remains experimental.
+
+
+## V6 volatility adjustment
+
+The next-hour market volatility relative to its usual level is
+sqrt(hm × scale), using the fitted GARCH multiplier hm and the current
+trend variance multiplier (or squared stress multiplier during stress).
+Exclude the intraday profile. Linearly map ratios from 0.8 to 1.6 to
+pressure p between zero and one, clipping beyond both endpoints. Each
+decision uses only bars available at that close.
+
+With k as above and e = k (2 − r a), use these marginal penalties.
+
+| Trade | Penalty |
+| --- | --- |
+| Open from flat | k (1 + 0.08 p) |
+| Increase the same side | k (1.08 + 0.20 p) |
+| Reduce the first 75% | e (1 − 0.15 p) |
+| Close the final 25% | e (1.20 − 0.20 p) |
+
+The closing region begins at one quarter of the weight held immediately
+before each decision. The penalty is continuous in quantity and its
+slope changes at this boundary. This lets the optimizer stop partway
+or close entirely. A reversal pays for reducing and closing the previous
+side plus opening the opposite side. The optimizer compares the best
+weight on each side against liquidation, since the gross bonus can
+make the marginal price of absolute exposure negative. The engine
+debits the actual opening fees, slippage and impact on traded size.

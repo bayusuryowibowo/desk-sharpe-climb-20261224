@@ -44,3 +44,19 @@ paths the portions V5 kept after V4 reductions contributed an average
 of 0.54 basis points gross over up to 24 hours, positive on six paths.
 These paths have appeared in previous research. The paired statistic
 against the campaign base was 1.088, below 4.216. V5 remains experimental.
+
+## V7 cross-asset forecast weighting
+
+For each asset, compute the absolute blended forecast less two buffered
+trading costs amortized over the existing holding horizon. For a holding
+aligned with that forecast, use zero in this comparison since maintaining
+it does not incur an entry charge. Clip the difference at zero and scale
+it by sqrt(24) divided by the hourly volatility including market risk.
+
+Let s be the resulting score and c the mean score across assets. Multiply
+the signed forecast by 1 + 0.25 (s − c) / (0.05 + s + c). The 0.05 floor
+keeps small differences from dominating when all signals are weak. This
+preserves the forecast sign and changes the relative allocation without
+requiring a fixed number of positions. The existing transaction penalties
+and covariance model still price each proposed weight change. This score
+is a heuristic and uses the same forecast as V5.

@@ -137,6 +137,23 @@ function riskPenalty(gross, lift, stressed, weight, weakness) {
   return base * max(0.5, min(1.4, 1 + adjustment));
 }
 
+const ROUND_TRIP = 2;
+
+// Compare the blended forecast across assets in daily volatility units.
+// An aligned holding earns its forecast without paying a new entry fee.
+export function tiltReturns({ mu, k, held }, { idio, beta, market }) {
+  const scores = mu.map((edge, i) => {
+    const cost = held[i] * edge > 0 ? 0 : ROUND_TRIP * k[i];
+    const sigma = sqrt(idio[i] + beta[i] ** 2 * market);
+    return max(0, abs(edge) - cost) * sqrt(24) / sigma;
+  });
+  const center = scores.reduce((total, x) => total + x, 0) / scores.length;
+  for (let i = 0; i < mu.length; i++) {
+    const relative = (scores[i] - center) / (0.05 + scores[i] + center);
+    mu[i] *= 1 + 0.25 * relative;
+  }
+}
+
 /** `observe` takes every closed hour, `decide` returns the target weights, or null before the warm-up is over. */
 export function createJointBook(report) {
   const vol = createVolatility(), variance = new Float64Array(M);
@@ -165,6 +182,7 @@ export function createJointBook(report) {
       k: costs.map((c) => COST_BUFFER * c / hold),
       held, beta: view.beta, factor: aversion * view.market, cross: aversion * view.shared,
     };
+    tiltReturns(problem, view);
     priceExits(problem, models, updates);
     return bestBook(problem);
   }
